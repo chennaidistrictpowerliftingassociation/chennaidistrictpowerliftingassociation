@@ -597,7 +597,17 @@ Register Institution
    <button class="btn" type="button" onclick="exportCdpaApprovedNominationsCSV()">Export Excel / CSV</button>
    <button class="btn" type="button" onclick="printCdpaSpeakerCards()">Print Grouped Speaker Cards / Save PDF</button>
    <p id="cdpaCompetitionMessage" role="status" aria-live="polite"></p>
-   <h4>Nomination Monitoring</h4>
+   <div class="card" style="margin:12px 0;padding:16px">
+<h4>Score Sheets, Excel and Fee Receipt</h4>
+<button class="btn dark" type="button" onclick="cdpaSheetRun('print')">Weight-wise Score Sheet (Print)</button>
+<button class="btn" type="button" onclick="cdpaSheetRun('excel')">Download Score Sheet (Excel)</button>
+<button class="btn" type="button" onclick="cdpaPurgeSql()">Get Delete SQL</button>
+<div class="fields"><div class="field"><label>Gym / Club (exact name)</label><input id="cdpaRcGym"></div>
+<div class="field"><label>Fee per entry (Rs) </label><input id="cdpaRcFee" type="number" min="1"></div></div>
+<button class="btn" type="button" onclick="cdpaSheetRun('receipt')">Print Fee Receipt</button>
+<textarea id="cdpaPurgeBox" rows="9" style="display:none;width:100%" readonly></textarea>
+</div>
+<h4>Nomination Monitoring</h4>
    <div class="field" style="max-width:320px;margin:10px 0">
     <label for="cdpaNominationStatusFilter">Filter by nomination status</label>
     <select id="cdpaNominationStatusFilter" onchange="loadCdpaPendingNominations()">
@@ -3940,7 +3950,7 @@ function cdpaLiveModel(st){
  const weighMap=new Map(noms.map(n=>[n.id,{verified_body_weight_kg:n.bw,lot_number:n.lot}]));
  const athleteMap={};noms.forEach(n=>athleteMap[String(n.athlete_id)]={name:n.name,club:n.club,gender:n.gender});
  const results=cdpaBuildLiveResults(noms.map(n=>({id:n.id,athlete_id:n.athlete_id,discipline:ch.discipline,age_category:n.age_category,weight_category:n.weight_category})),athleteMap,weighMap,attempts);
- return {ch,round,roundNo:ri+1,roundTotal:rounds.length,finished,queue,current,last,results,lifters};
+ return {lifts,att,ch,round,roundNo:ri+1,roundTotal:rounds.length,finished,queue,current,last,results,lifters};
 }
 
 const cdpaLiveLights=votes=>{
@@ -3990,6 +4000,31 @@ function cdpaLiveSkeleton(mode){
   <div><div class="lv-box"><h3 id="lvRound">Next lifters</h3><div id="lvQueue"></div></div><div class="lv-box"><h3>Live standings</h3><div id="lvStand"></div></div></div></div>`;
  return `<div id="ovTitle" class="ov-title"></div>${mode==='full'?'<div class="ov-side"><h3 id="ovRound">NEXT LIFTERS</h3><div id="ovQueue"></div><h3 style="margin-top:1vh">STANDINGS</h3><div id="ovStand"></div></div>':''}<div id="ovFlash"></div><div id="ovBar"></div>`;
 }
+// Viewer: speaker card while a lifter is called, group score sheet otherwise
+function cdpaLiveAttCell(m,L,lift,k){
+ const a=m.att(L,lift,k);
+ if(!a||a.weight_kg==null||a.weight_kg==='')return '<td>–</td>';
+ const c=a.decision==='good'?'background:#e6f4ea;color:#1a7f37':a.decision==='no_lift'?'background:#fdeaea;color:#c62828;text-decoration:line-through':'';
+ return `<td style="${c}">${cdpaEscCard(a.weight_kg)}</td>`;
+}
+function cdpaLiveSpeakerCard(m){
+ const esc=cdpaEscCard,{L,call,a}=m.current,n=L.primary;
+ const cats=L.noms.map(x=>`${x.age_category||''} ${x.weight_category||''}`).join(', ');
+ const rows=m.lifts.map(l=>`<tr><th>${esc(CDPA_LIFT_NAME[l])}</th>${[1,2,3].map(k=>cdpaLiveAttCell(m,L,l,k)).join('')}</tr>`).join('');
+ return `<h3>Now lifting</h3><div class="nm">${esc(L.name)}</div><div class="sub">${esc(L.club)} · ${esc(cats)} · BW ${esc(n.bw??'–')} kg · Lot ${esc(n.lot??'–')}</div>
+ <div class="big"><span class="wt">${esc(a?.weight_kg??'–')} kg</span> ${cdpaLiveTimerHtml(call)}</div>
+ <div class="sub">${esc(CDPA_LIFT_NAME[call.lift])} · Attempt ${esc(call.attempt_number)}</div>
+ <table class="lv-t"><thead><tr><th>Lift</th><th>1</th><th>2</th><th>3</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+function cdpaLiveSheet(m){
+ const esc=cdpaEscCard;
+ const head=m.lifts.map(l=>[1,2,3].map(k=>`<th>${esc(CDPA_LIFT_NAME[l][0])}${k}</th>`).join('')).join('');
+ const body=[...m.lifters].sort((a,b)=>a.lot-b.lot).map(L=>{
+  const tot=L.noms.length&&m.results.find(r=>r.id===L.athleteId&&r.complete);
+  return `<tr><td style="white-space:nowrap">${esc(L.name)}</td>${m.lifts.map(l=>[1,2,3].map(k=>cdpaLiveAttCell(m,L,l,k)).join('')).join('')}<td><b>${tot?esc(tot.total):'–'}</b></td></tr>`;
+ }).join('');
+ return `<h3>Score sheet</h3><div style="overflow-x:auto"><table class="lv-t"><thead><tr><th>Lifter</th>${head}<th>Total</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
 function cdpaLiveRender(st){
  const m=cdpaLiveModel(st),mode=cdpaLiveMode,esc=cdpaEscCard;
  window.cdpaLiveOffset=Date.parse(st.server_now)-Date.now();
@@ -4003,10 +4038,7 @@ function cdpaLiveRender(st){
   const embed=cdpaYoutubeEmbed(ch.youtube_url)||cdpaYoutubeEmbed('https://www.youtube.com/channel/'+CDPA_YT_CHANNEL_ID+'/live');
   if(embed!==cdpaLiveVideoUrl){cdpaLiveVideoUrl=embed;set('lvVideo',embed?`<div class="lv-video"><iframe src="${esc(embed)}" title="CDPA live" allow="accelerometer; autoplay; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div><div style="text-align:right;font-size:13px;margin:-6px 0 10px"><a href="${esc(CDPA_YT_CHANNEL_URL)}/live" target="_blank" rel="noopener">Open on YouTube ↗</a></div>`:`<div class="lv-box" style="text-align:center"><h3>Live video</h3><p style="margin:4px 0 10px">Watch the live video on the CDPA YouTube channel.</p><a class="btn dark" target="_blank" rel="noopener" href="${esc(CDPA_YT_CHANNEL_URL)}/live">▶ Open @${esc(CDPA_YT_HANDLE)} on YouTube</a></div>`);}
   set('lvFlash',flash?`<div class="lv-flash ${flash.good?'good':'no'}" data-flash-at="${flash.at}"><div class="who">${esc(flash.name)} — ${esc(CDPA_LIFT_NAME[flash.d.lift])} · Attempt ${esc(flash.d.attempt_number)} · ${esc(flash.d.weight_kg)} kg</div><div class="v">${flash.good?'GOOD LIFT':'NO LIFT'}</div>${cdpaLiveLights(flash.d.votes)}</div>`:'');
-  let now;
-  if(cur&&cur.a)now=`<h3>Now lifting</h3><div class="nm">${esc(cur.L.name)}</div><div class="sub">${esc(cur.L.club||'')} · ${esc(CDPA_LIFT_NAME[cur.call.lift])} · Attempt ${esc(cur.call.attempt_number)}</div><div class="big"><span class="wt">${esc(cur.a.weight_kg)} kg</span>${cdpaLiveTimerHtml(cur.call,'lv-timer')}</div>`;
-  else if(next)now=`<h3>Up next</h3><div class="nm">${esc(next.L.name)}</div><div class="sub">${esc(next.L.club||'')} · ${esc(CDPA_LIFT_NAME[m.round.lift])} · Attempt ${esc(m.round.k)}</div><div class="big"><span class="wt">${esc(next.a.weight_kg)} kg</span></div>`;
-  else now='<h3>Competition Live</h3><div class="sub">Waiting for the next lifter…</div>';
+  const now=cur&&cur.a?cdpaLiveSpeakerCard(m):cdpaLiveSheet(m);
   set('lvNow',now);set('lvRound',esc(roundText));set('lvQueue',cdpaLiveQueueHtml(m,8));set('lvStand',cdpaLiveStandings(m,5));
  }else{
   set('ovTitle',`${esc(st.tournament?.name||'CDPA')}<small>${esc(ch.title||ch.discipline+' · '+ch.weight_category)} · ${esc(roundText)}</small>`);
@@ -4138,24 +4170,33 @@ const CDPA_CLOCK_SECONDS=60;
 function cdpaLiftsFor(discipline){return discipline==='Bench Press'?['bench_press']:discipline==='Deadlift'?['deadlift']:['squat','bench_press','deadlift'];}
 function cdpaRoundsFor(discipline){const out=[];cdpaLiftsFor(discipline).forEach(l=>[1,2,3].forEach(k=>out.push({lift:l,k})));return out;}
 
+// Reload only when the database signals a change; slow backup poll otherwise
+let cdpaRefChannel=null,cdpaRefLive=false,cdpaRefDirty=false,cdpaRefLast=0;
 function cdpaRefStartPoll(){
  if(!cdpaRefPollTimer){
+  cdpaRefLast=Date.now();
+  cdpaRefChannel=cdpaGetRefereeAuthClient().channel('cdpa-ref')
+   .on('broadcast',{event:'changed'},()=>{cdpaRefDirty=true;})
+   .subscribe(status=>{cdpaRefLive=status==='SUBSCRIBED';if(cdpaRefLive)cdpaRefDirty=true;});
   cdpaRefPollTimer=setInterval(()=>{
    const dash=document.getElementById('cdpaRefereeDashboard');
    if(!dash||dash.style.display==='none'){cdpaRefStopTimers();return;}
    if(document.hidden||cdpaRefLoading)return;
+   if(!cdpaRefDirty&&Date.now()-cdpaRefLast<(cdpaRefLive?30000:3000))return;
    const host=document.getElementById('cdpaRefereeAssignments');
    // never refresh while the Scorer is typing or has an unsaved weight
    const typing=host&&[...host.querySelectorAll('input[data-orig]')].some(i=>i===document.activeElement||i.value!==i.dataset.orig);
    if(typing)return;
+   cdpaRefDirty=false;cdpaRefLast=Date.now();
    cdpaLoadMyRefereeAssignments(true);
-  },3000);
+  },1000);
  }
  if(!cdpaRefTickTimer)cdpaRefTickTimer=setInterval(cdpaTickTimers,250);
 }
 function cdpaRefStopTimers(){
  if(cdpaRefPollTimer){clearInterval(cdpaRefPollTimer);cdpaRefPollTimer=null;}
  if(cdpaRefTickTimer){clearInterval(cdpaRefTickTimer);cdpaRefTickTimer=null;}
+ if(cdpaRefChannel){cdpaGetRefereeAuthClient().removeChannel(cdpaRefChannel);cdpaRefChannel=null;cdpaRefLive=false;}
 }
 function cdpaTickTimers(){
  const now=Date.now()+(window.cdpaServerOffset||0);
@@ -4665,6 +4706,68 @@ async function cdpaLoadContactUpdateRequests(){
  const host=document.getElementById('cdpaContactUpdateAdminList');if(!host)return;if(!cdpaContentSession||!sb){host.textContent='Please log in as Admin.';return;}host.textContent='Loading…';
  try{const {data,error}=await sb.from('cdpa_contact_update_requests').select('*').eq('status','Pending').order('created_at',{ascending:false});if(error)throw error;host.replaceChildren();if(!data?.length){host.textContent='No pending contact update requests.';return;}data.forEach(r=>{const card=document.createElement('div');card.className='card';const proposed=r.proposed_details||{};const current=r.current_details||{};card.innerHTML='<h4>'+cdpaSafeText(r.application_no)+' ('+cdpaSafeText(r.applicant_type)+')</h4><p><b>Current:</b> '+cdpaSafeText(JSON.stringify(current))+'</p><p><b>Proposed:</b> '+cdpaSafeText(JSON.stringify(proposed))+'</p><label><input type="checkbox" class="cdpaContactIdentity"> Identity/documents verified</label><textarea class="cdpaContactIdentityNote" placeholder="Required: note how identity/documents were verified"></textarea><textarea class="cdpaContactRejectReason" placeholder="Required if rejecting"></textarea><button class="btn dark" type="button">Approve</button> <button class="btn" type="button">Reject</button>';const buttons=card.querySelectorAll('button');buttons[0].onclick=()=>cdpaReviewContactUpdate(r.id,'Approved',card);buttons[1].onclick=()=>cdpaReviewContactUpdate(r.id,'Rejected',card);host.append(card);});}catch(e){host.textContent='Could not load requests: '+(e.message||e);}}
 async function cdpaReviewContactUpdate(id,status,card){try{if(status==='Approved'&&!card.querySelector('.cdpaContactIdentity').checked)throw new Error('Confirm identity verification first.');if(status==='Approved'&&!card.querySelector('.cdpaContactIdentityNote').value.trim())throw new Error('Enter an identity verification note.');const reason=card.querySelector('.cdpaContactRejectReason').value.trim();if(status==='Rejected'&&!reason)throw new Error('Rejection reason is required.');if(!confirm('Confirm '+status+' contact update?'))return;const {data,error}=await sb.rpc('cdpa_contact_update_admin_review',{p_request_id:id,p_status:status,p_rejection_reason:status==='Rejected'?reason:null,p_identity_verified:card.querySelector('.cdpaContactIdentity').checked,p_identity_note:card.querySelector('.cdpaContactIdentityNote').value.trim()});if(error)throw error;if(!data?.success)throw new Error('Review was not confirmed.');const recipient=String(status==='Approved'?(data.proposed_details?.email||data.current_details?.email):(data.current_details?.email||data.proposed_details?.email)||'').trim();if(recipient){const {data:mail,error:mailError}=await sb.functions.invoke('cdpa-approval-notifications',{body:{notification_type:'contact_update',status,recipient_email:recipient,applicant_name:data.applicant_name||'Applicant',application_number:data.application_no,proposed_details:data.proposed_details,rejection_reason:reason}});if(mailError||mail?.success!==true)throw new Error('Decision saved, but notification email failed: '+(mailError?.message||mail?.error||'Email failed'));}alert(status+' saved'+(recipient?' and email sent.':'.'));await cdpaLoadContactUpdateRequests();}catch(e){alert(e.message||String(e));}}
+</script>
+<script>
+let cdpaExportedId='';
+async function cdpaSheetData(tid){
+ const must=r=>{if(r.error)throw r.error;return r.data||[];};
+ const ns=[];
+ for(let f=0;;f+=1000){const d=must(await sb.from('cdpa_tournament_nominations').select('id,athlete_id,discipline,age_category,weight_category').eq('tournament_id',tid).in('status',['Accepted','Approved']).order('id').range(f,f+999));ns.push(...d);if(d.length<1000)break;}
+ const am={},wm={},at={};
+ for(let i=0;i<ns.length;i+=100){
+  const part=ns.slice(i,i+100),ids=part.map(n=>n.id);
+  must(await sb.from('athletes').select('id,name,club,gender').in('id',part.map(n=>n.athlete_id))).forEach(a=>am[a.id]=a);
+  must(await sb.from('cdpa_weigh_ins').select('nomination_id,verified_body_weight_kg,lot_number').in('nomination_id',ids)).forEach(w=>wm[w.nomination_id]=w);
+  must(await sb.from('cdpa_referee_attempts').select('nomination_id,lift,attempt_number,weight_kg,decision').in('nomination_id',ids)).forEach(a=>at[a.nomination_id+a.lift+a.attempt_number]=a);
+ }
+ const groups={};
+ ns.forEach(n=>{
+  const a=am[n.athlete_id]||{},w=wm[n.id]||{};
+  const lifts=n.discipline==='Bench Press'?['bench_press']:/^deadlift/i.test(n.discipline)?['deadlift']:['squat','bench_press','deadlift'];
+  let total=0,ok=true;const cells={};
+  ['squat','bench_press','deadlift'].forEach(l=>{let best=0;[1,2,3].forEach(k=>{const x=at[n.id+l+k];cells[l[0].toUpperCase()+k]=!x||x.weight_kg==null?'':x.decision==='no_lift'?-x.weight_kg:Number(x.weight_kg);if(x&&x.decision==='good')best=Math.max(best,Number(x.weight_kg));});if(lifts.includes(l)){total+=best;if(!best)ok=false;}});
+  const key=[n.discipline,a.gender,n.age_category,n.weight_category].join(' | ');
+  (groups[key]=groups[key]||[]).push({Rank:'',Lot:w.lot_number??'',Name:a.name||'',Club:a.club||'',BW:w.verified_body_weight_kg??'',...cells,Total:ok?total:''});
+ });
+ Object.values(groups).forEach(g=>{g.sort((x,y)=>(y.Total||0)-(x.Total||0)||(x.BW||999)-(y.BW||999));let r=0;g.forEach(x=>{if(x.Total)x.Rank=++r;});});
+ return {ns,am,groups};
+}
+function cdpaPrintHtml(w,body){
+ w.document.write('<meta charset="utf-8"><style>body{font:12px sans-serif}table{border-collapse:collapse;width:100%;margin-bottom:16px}td,th{border:1px solid #555;padding:3px}</style>'+body);
+ w.document.close();setTimeout(()=>w.print(),300);
+}
+async function cdpaSheetRun(mode){
+ const sel=document.getElementById('cdpaCompetitionSelect'),tid=sel.value;
+ if(!tid){alert('Select the competition first.');return;}
+ const title=sel.options[sel.selectedIndex].text,esc=cdpaEscCard;
+ const win=mode==='excel'?null:window.open('','_blank');
+ try{
+  const {ns,am,groups}=await cdpaSheetData(tid),keys=Object.keys(groups).sort();
+  if(!keys.length)throw new Error('No approved nominations found.');
+  const table=rows=>'<table><tr>'+Object.keys(rows[0]).map(h=>'<th>'+h+'</th>').join('')+'</tr>'+rows.map(r=>'<tr>'+Object.values(r).map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</table>';
+  if(mode==='excel'){
+   const rows=keys.flatMap(k=>groups[k].map(r=>({Category:k,...r})));
+   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Score Sheet');
+   XLSX.writeFile(wb,'CDPA_Score_Sheet.xlsx');cdpaExportedId=tid;
+  }else if(mode==='print'){
+   cdpaPrintHtml(win,'<h2>'+esc(title)+'</h2><p>Negative weight = No Lift</p>'+keys.map(k=>'<h4>'+esc(k)+'</h4>'+table(groups[k])).join(''));
+  }else{
+   const gym=document.getElementById('cdpaRcGym').value.trim(),fee=Number(document.getElementById('cdpaRcFee').value);
+   const list=ns.filter(n=>String(am[n.athlete_id]?.club||'').trim().toLowerCase()===gym.toLowerCase());
+   if(!gym||!(fee>0)||!list.length)throw new Error('Enter the fee and a gym name that has entries.');
+   const rows=list.map((n,i)=>({No:i+1,Name:am[n.athlete_id].name,Discipline:n.discipline,Category:(n.age_category||'')+' '+(n.weight_category||''),'Fee (Rs)':fee}));
+   cdpaPrintHtml(win,'<h2>CDPA - Entry Fee Receipt</h2><p>Receipt No: CDPA-'+Date.now()+'<br>Date: '+new Date().toLocaleDateString('en-IN')+'<br>Competition: '+esc(title)+'<br>Received from: '+esc(gym)+'</p>'+table(rows)+'<h3>Total received: Rs '+(fee*list.length)+'</h3><br><br><p>Authorised signature: ____________________</p>');
+  }
+ }catch(e){if(win)win.close();alert(e.message||e);}
+}
+function cdpaPurgeSql(){
+ const tid=document.getElementById('cdpaCompetitionSelect').value;
+ if(!tid||cdpaExportedId!==tid){alert('Download the Excel score sheet for this competition first.');return;}
+ const t="'"+tid.replace(/'/g,"''")+"'",q='(select id from public.cdpa_tournament_nominations where tournament_id::text='+t+')';
+ const box=document.getElementById('cdpaPurgeBox');
+ box.value='-- PERMANENT. Take a backup and download certificates first.\nbegin;\n'+['cdpa_referee_votes','cdpa_referee_attempts','cdpa_weigh_ins'].map(n=>'delete from public.'+n+' where nomination_id in '+q+';').join('\n')+'\n'+['cdpa_lift_calls','cdpa_competition_official_assignments','cdpa_tournament_nominations'].map(n=>'delete from public.'+n+' where tournament_id::text='+t+';').join('\n')+'\ncommit;';
+ box.style.display='block';
+}
 </script>
 </body>
 </html>
